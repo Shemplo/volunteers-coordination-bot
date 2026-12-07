@@ -43,6 +43,8 @@ import ru.itmo.nerc.vcb.cfg.ConfigurationHolder;
 import ru.itmo.nerc.vcb.utils.thread.RunnableActivity;
 import ru.itmo.nerc.vcb.utils.thread.SupervisedRunnable;
 
+import static ru.itmo.nerc.vcb.bot.chat.task.TaskDraft.isEditQuery;
+
 @Slf4j
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnable {
@@ -68,6 +70,7 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
     private static final String MESSAGE_ICON = "https://cdn.iconscout.com/icon/premium/png-256-thumb/message-2816681-2338234.png?f=webp&w=128";
     private static final String NEED_HELP_ICON = "https://cdn.iconscout.com/icon/premium/png-256-thumb/need-help-1-890042.png?f=webp&w=128";
     private static final String OK_ICON = "https://cdn.iconscout.com/icon/premium/png-256-thumb/ok-42-837715.png?f=webp&w=128";
+    private static final String DRAFT_ICON = "https://cdn.iconscout.com/icon/premium/png-256-thumb/pencil-9402098.png?f=png&w=128";
 
     private final ChatMetaInformationService chatMetaInformationService = ChatMetaInformationService.getInstance();
     private final TaskContextService taskContextService = TaskContextService.getInstance();
@@ -109,6 +112,12 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
         final var query = update.getInlineQuery().getQuery().trim();
         log.info("Query: {}", query);
 
+        if (isEditQuery(query)) {
+            final var result = user.hasPermissions(UserRole.MODERATOR) ? prepareDraftTaskResult("Обновить черновик", query.substring(query.indexOf(';') + 1).trim(), query) : prepareErrorResult("Недостаточно прав", "У Вас недостаточно прав для создания задачи");
+            TelegramBot.getInstance().sendInlineQueryResult(update.getInlineQuery(), List.of(result));
+            return true;
+        }
+
         final var parsedQuery = parseQuery(query);
         log.info("Parsed query: {}", parsedQuery);
 
@@ -116,6 +125,10 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
         parsedQuery.setEvent(event);
 
         final var options = new ArrayList<InlineQueryResult>();
+        final var draftText = draftText(query, parsedQuery);
+        if (user.hasPermissions(UserRole.MODERATOR) && !draftText.isBlank()) {
+            options.add(prepareDraftTaskResult("Открыть конструктор задач", draftText, draftText));
+        }
         if (parsedQuery.getError() != null) {
             options.add(prepareErrorResult("Ошибка в запросе", parsedQuery.getError()));
         } else if (parsedQuery.getTask() != null) {
@@ -238,6 +251,10 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
         return InlineQueryResultArticle.builder().id(UUID.randomUUID().toString()).title(title).description(error).thumbnailUrl(EXCLAMATION_ICON).inputMessageContent(InputTextMessageContent.builder().messageText("/dropmessage").build()).build();
     }
 
+    private InlineQueryResult prepareDraftTaskResult(String title, String description, String query) {
+        return InlineQueryResultArticle.builder().id(UUID.randomUUID().toString()).title(title).description(description).thumbnailUrl(DRAFT_ICON).inputMessageContent(InputTextMessageContent.builder().messageText("/drafttask %s".formatted(query)).build()).build();
+    }
+
     private List<InlineQueryResult> prepareTasksResult(ParsedQuery parsedQuery, Pair<List<String>, List<String>> decidedGroups) {
         final var task = parsedQuery.getTask();
         final var suggestionMessage = prepareTaskPreviewMessage(task, decidedGroups.a, decidedGroups.b);
@@ -314,5 +331,12 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
                     "Задача на проверку холлов", "Сделать задачей на проверку холлов", TaskContext.TYPE_CHECK, "https://cdn.iconscout.com/icon/premium/png-256-thumb/satisfy-icon-svg-download-png-2074811.png?f=webp&w=64"
             )
     );
+
+    public static String draftText(String input, ParsedQuery parsedQuery) {
+        if (parsedQuery.error != null || parsedQuery.groups != null || parsedQuery.id != null || parsedQuery.answer != null || parsedQuery.key != null || parsedQuery.value != null || parsedQuery.type != null) {
+            return "";
+        }
+        return parsedQuery.task == null ? input : parsedQuery.task;
+    }
 
 }
