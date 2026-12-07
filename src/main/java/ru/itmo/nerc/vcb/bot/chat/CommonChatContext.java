@@ -4,6 +4,8 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Queue;
 import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -20,6 +22,7 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import ru.itmo.nerc.vcb.bot.InlineQueryProcessor;
+import ru.itmo.nerc.vcb.bot.InlineQueryProcessor.ParsedQuery;
 import ru.itmo.nerc.vcb.bot.TelegramBot;
 import ru.itmo.nerc.vcb.bot.chat.ex.CommandProcessingException;
 import ru.itmo.nerc.vcb.bot.chat.ex.PendingAddedException;
@@ -30,6 +33,7 @@ import ru.itmo.nerc.vcb.bot.chat.pending.DelayedCommandProcessingPending;
 import ru.itmo.nerc.vcb.bot.chat.service.ChatContextService;
 import ru.itmo.nerc.vcb.bot.chat.service.ChatMetaInformationService;
 import ru.itmo.nerc.vcb.bot.chat.task.TaskContext;
+import ru.itmo.nerc.vcb.bot.chat.task.TaskDraft;
 import ru.itmo.nerc.vcb.bot.chat.task.TaskState;
 import ru.itmo.nerc.vcb.bot.chat.task.service.TaskContextService;
 import ru.itmo.nerc.vcb.bot.chat.task.service.TaskStatusChangeService;
@@ -55,6 +59,7 @@ public class CommonChatContext implements ChatContext {
     protected final Integer messageThreadId;
 
     protected final Deque<ChatPending> pendings = new ConcurrentLinkedDeque<>();
+    private final Map<Long, TaskDraft> drafts = new HashMap<>();
 
     public CommonChatContext(Chat chat) {
         this(chat, null);
@@ -179,7 +184,12 @@ public class CommonChatContext implements ChatContext {
                 checkAndCall(user, UserRole.MODERATOR, () -> changeTaskCancellation(user, command.b));
             case "/finallizationtask" ->
                 checkAndCall(user, UserRole.MODERATOR, () -> changeTaskFinalization(user, command.b));
-            case "/createtask" -> checkAndCall(user, UserRole.MODERATOR, () -> createTask(user, message, command.b));
+            case "/createtask" ->
+                checkAndCall(user, UserRole.MODERATOR, () -> createTask(user, InlineQueryProcessor.parseQuery(command.b)));
+            case "/drafttask" ->
+                checkAndCall(user, UserRole.MODERATOR, () -> showDraft(user, message, command.b));
+            case "/publishdraft" ->
+                checkAndCall(user, UserRole.MODERATOR, () -> publishDraft(user, message, command.b));
             case "/dropmessage" -> checkAndCall(user, UserRole.UNKNOWN, () -> dropMessage(message));
             case "/edittask" -> checkAndCall(user, UserRole.MODERATOR, () -> editTask(user, message, command.b));
             case "/pingtask" -> checkAndCall(user, UserRole.MODERATOR, () -> pingTask(user, command.b));
@@ -270,8 +280,40 @@ public class CommonChatContext implements ChatContext {
         task.broadcastTaskUpdateForGroup(user.getGroup(), false);
     }
 
-    private void createTask(UserContext user, Message message, String query) throws CommandProcessingException {
-        final var parsedQuery = InlineQueryProcessor.parseQuery(query);
+    private void showDraft(UserContext user, Message message, String query) throws CommandProcessingException {
+        final var previous = drafts.get(user.getUserId());
+        final var draft = TaskDraft.parse(query, previous, ConfigurationHolder.getConfigurationFromSingleton().getEvent());
+        try {
+            final var preview = TelegramBot.getInstance().sendMessage(chatId, messageThreadId, cfg -> {
+                cfg.parseMode(null);
+                cfg.text(draft.preview());
+                cfg.replyMarkup(draft.keyboard());
+            });
+            drafts.put(user.getUserId(), draft.withMessage(preview));
+            if (previous != null) {
+                dropMessage(previous.message());
+            }
+            dropMessage(message);
+        } catch (TelegramApiException tapie) {
+            log.error("Failed to send task draft", tapie);
+        }
+    }
+
+    private void publishDraft(UserContext user, Message message, String type) throws CommandProcessingException {
+        final var draft = drafts.get(user.getUserId());
+        if (draft == null || !draft.message().getMessageId().equals(message.getMessageId()) || draft.groups().isEmpty()) {
+            throw new CommandProcessingException("Откройте свой актуальный черновик с выбранными группами.");
+        }
+        final var query = new ParsedQuery();
+        query.setTask(draft.task());
+        query.setGroups(draft.groups());
+        query.setType(type);
+        createTask(user, query);
+        drafts.remove(user.getUserId());
+        dropMessage(message);
+    }
+
+    private void createTask(UserContext user, ParsedQuery parsedQuery) throws CommandProcessingException {
         TaskCommandValidator.checkError(parsedQuery);
         TaskCommandValidator.checkTask(parsedQuery);
         TaskCommandValidator.checkType(parsedQuery);
