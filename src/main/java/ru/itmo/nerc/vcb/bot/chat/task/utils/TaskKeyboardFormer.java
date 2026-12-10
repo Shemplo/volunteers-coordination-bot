@@ -21,9 +21,15 @@ public class TaskKeyboardFormer {
                 final var processRow = new InlineKeyboardRow();
                 markup.getKeyboard().add(processRow);
 
-                processRow.add(makeAnswer(task, TaskContext.STATE_CHECK_IN_PROCESS));
-                processRow.add(makeAnswer(task, TaskContext.STATE_CHECK_OK));
-                processRow.add(makeAnswer(task, TaskContext.STATE_CHECK_FAILED));
+                if (task.getChatId() == 0) {
+                    processRow.add(makeAnswer(task, "✅ Готовы", TaskContext.STATE_CHECK_OK));
+                    processRow.add(makeAnswer(task, "⏳ Нужно время", TaskContext.STATE_CHECK_IN_PROCESS));
+                    processRow.add(makeAnswer(task, "❌ Проблема", TaskContext.STATE_CHECK_FAILED));
+                } else {
+                    processRow.add(makeAnswer(task, TaskContext.STATE_CHECK_IN_PROCESS));
+                    processRow.add(makeAnswer(task, TaskContext.STATE_CHECK_OK));
+                    processRow.add(makeAnswer(task, TaskContext.STATE_CHECK_FAILED));
+                }
             } else if (task.isQuestion()) {
                 final var commentRow = new InlineKeyboardRow();
                 markup.getKeyboard().add(commentRow);
@@ -50,12 +56,12 @@ public class TaskKeyboardFormer {
             if (!task.isCancelled()) {
                 if (!task.isFinalized()) {
                     editorRow.add(InlineKeyboardButton.builder().text("📝 Изменить").switchInlineQueryCurrentChat("id %d; task %s; groups %s".formatted(task.getId(), task.getTask(), String.join(", ", task.getGroups()))).build());
-                    editorRow.add(InlineKeyboardButton.builder().text(task.isEnabled() ? "⏯️ Приостановить" : "▶️ Запустить").callbackData("/activationtask id " + task.getId()).build());
+                    editorRow.add(InlineKeyboardButton.builder().text(task.isEnabled() ? "⏯️ Приостановить" : "▶️ Запустить").callbackData(TaskCallbacks.data("/activationtask", task, null)).build());
                 }
-                editorRow.add(InlineKeyboardButton.builder().text(task.isFinalized() ? "️↪\uFE0F Перезапустить" : "\uD83D\uDC4C Завершить").callbackData("/finallizationtask id " + task.getId()).build());
+                editorRow.add(InlineKeyboardButton.builder().text(task.isFinalized() ? "️↪\uFE0F Перезапустить" : "\uD83D\uDC4C Завершить").callbackData(TaskCallbacks.data("/finallizationtask", task, null)).build());
             }
             if (!task.isFinalized()) {
-                editorRow.add(InlineKeyboardButton.builder().text(task.isCancelled() ? "▶️ Восстановить" : "❌ Отменить").callbackData("/cancellationtask id " + task.getId()).build());
+                editorRow.add(InlineKeyboardButton.builder().text(task.isCancelled() ? "▶️ Восстановить" : "❌ Отменить").callbackData(TaskCallbacks.data("/cancellationtask", task, null)).build());
             }
 
             if (task.isEnabled()) {
@@ -93,7 +99,11 @@ public class TaskKeyboardFormer {
     }
 
     private static InlineKeyboardButton makeAnswer(TaskContext task, String stateDone) {
-        return InlineKeyboardButton.builder().text(stateDone).callbackData("/answertask id %d; answer %s".formatted(task.getId(), stateDone)).build();
+        return makeAnswer(task, stateDone, stateDone);
+    }
+
+    private static InlineKeyboardButton makeAnswer(TaskContext task, String label, String content) {
+        return InlineKeyboardButton.builder().text(label).callbackData(TaskCallbacks.data("/answertask", task, content)).build();
     }
 
     private static InlineKeyboardButton makeFreeFormAnswer(TaskContext task, TaskStatusChange recentStatusChange) {

@@ -59,6 +59,7 @@ public class TaskContext {
 
     // Variable fields
     private volatile TaskState state;
+    private volatile long callbackRevision;
     private volatile String task;
     private volatile String type;
     private volatile List<String> groups = List.of();
@@ -117,6 +118,7 @@ public class TaskContext {
         }
 
         stateChangeDate = queryResult.getDate("state_change_date");
+        callbackRevision = queryResult.getLong("callback_revision");
     }
 
     private Long insertAndGetId(long chatId, int messageId, long authorId, TaskState state) {
@@ -154,7 +156,7 @@ public class TaskContext {
         synchronized (this) {
             DatabaseService.getInstance().doWrapped(connection -> {
                 try (final var insertStatement = connection.prepareStatement(
-                        "UPDATE task SET state = ?, task = ?, type = ?, groups = ?, state_editor_id = ?, state_change_date = ? WHERE id = ?"
+                        "UPDATE task SET state = ?, task = ?, type = ?, groups = ?, state_editor_id = ?, state_change_date = ?, callback_revision = ? WHERE id = ?"
                 )) {
                     int i = 1;
                     insertStatement.setString(i++, state.name());
@@ -173,6 +175,7 @@ public class TaskContext {
                         insertStatement.setDate(i++, new java.sql.Date(stateChangeDate.getTime()));
                     }
 
+                    insertStatement.setLong(i++, callbackRevision);
                     insertStatement.setLong(i++, id);
                     insertStatement.execute();
                 }
@@ -215,9 +218,10 @@ public class TaskContext {
         return state == TaskState.FINALIZED;
     }
 
-    public TaskContext setState(UserContext editor, TaskState state) {
+    public synchronized TaskContext setState(UserContext editor, TaskState state) {
         if (this.state != state && state != null) {
             this.state = state;
+            callbackRevision++;
 
             if (editor != null) {
                 stateEditorId = editor.getUserId();
@@ -231,58 +235,43 @@ public class TaskContext {
         return this;
     }
 
-    public TaskContext setTask(String task) {
-        if (!Objects.equals(this.task, task) && task != null) {
-            this.task = task;
-
-            persist();
-            updateMessage();
+    public synchronized void editDetails(String text, String type, List<String> groups) {
+        if (Objects.equals(this.task, text) && Objects.equals(this.type, type) && Objects.equals(this.groups, groups)) {
+            return;
         }
-
-        return this;
-    }
-
-    public TaskContext setType(String type) {
-        if (!Objects.equals(this.type, type) && type != null) {
-            this.type = type;
-
-            persist();
-            updateMessage();
-        }
-
-        return this;
-    }
-
-    public TaskContext setGroups(List<String> groups) {
-        if (!Objects.equals(this.groups, groups) && groups != null) {
-            this.groups = List.copyOf(groups);
-
-            persist();
-            updateMessage();
-        }
-
-        return this;
+        callbackRevision++;
+        this.task = Objects.requireNonNull(text);
+        this.type = Objects.requireNonNull(type);
+        this.groups = List.copyOf(groups);
+        persist();
+        updateMessage();
     }
 
     //
 
+    private boolean boundChatsOnly() {
+        return chatId == 0 && authorId > 0;
+    }
+
+    private List<UserContext> privateRecipients(String group) {
+        return boundChatsOnly() ? List.of() : UserContextService.getInstance().findGroupMembers(group);
+    }
+
     public void broadcastTextMessageForGroup(String group, String text) {
         log.info("Sending broadcast text message to `{}` group...:\n{}", group, text);
         final var taskUpdatesBroadcast = ChatsBroadcaster.getInstance();
-        final var userContextService = UserContextService.getInstance();
 
-        for (final var member : userContextService.findGroupMembers(group)) {
+        for (final var member : privateRecipients(group)) {
             if (member.getUserId() == authorId) {
                 continue;
             }
 
             log.info("Broadcast message to @{}...", member.getUsername());
-            taskUpdatesBroadcast.sendBroadcastMessage(this, member.getPrivateChatId(), text, null);
+            taskUpdatesBroadcast.sendTextMessage(member.getPrivateChatId(), null, text);
         }
 
         for (final var destination : findGroupChats(group)) {
-            taskUpdatesBroadcast.sendMessage(destination.getChatId(), destination.getMessageThreadId(), text, null, message -> {
-            });
+            taskUpdatesBroadcast.sendTextMessage(destination.getChatId(), destination.getMessageThreadId(), text);
         }
     }
 
@@ -291,10 +280,9 @@ public class TaskContext {
 
         try {
             final var taskUpdatesBroadcast = ChatsBroadcaster.getInstance();
-            final var userContextService = UserContextService.getInstance();
 
             prepareGroupMessage(group, (text, keyboard) -> {
-                for (final var member : userContextService.findGroupMembers(group)) {
+                for (final var member : privateRecipients(group)) {
                     if (member.getUserId() == authorId) {
                         continue;
                     }
@@ -316,10 +304,9 @@ public class TaskContext {
 
         try {
             final var taskUpdatesBroadcast = ChatsBroadcaster.getInstance();
-            final var userContextService = UserContextService.getInstance();
 
             prepareGroupMessage(group, (text, keyboard) -> {
-                for (final var member : userContextService.findGroupMembers(group)) {
+                for (final var member : privateRecipients(group)) {
                     if (member.getUserId() == authorId) {
                         continue;
                     }
@@ -339,14 +326,14 @@ public class TaskContext {
     private List<ChatMetaInformation> findGroupChats(String group) {
         final var event = ConfigurationHolder.getConfigurationFromSingleton().getEvent();
         final var bindings = ChatMetaInformationService.getInstance().findByKey(ChatMetaInformation.KEY_DEFAULT_GROUPS);
-        return bindings.stream().filter(binding -> binding.getChatId() != chatId || !Objects.equals(binding.getMessageThreadId(), messageThreadId)).filter(binding -> binding.getValue() != null).filter(binding -> TaskUtils.decideGroups(event, Arrays.asList(binding.getValue().split("\\s*,\\s*"))).a.contains(group)).toList();
+        return bindings.stream().filter(binding -> !boundChatsOnly() || binding.getChatId() < 0).filter(binding -> binding.getChatId() != chatId || !Objects.equals(binding.getMessageThreadId(), messageThreadId)).filter(binding -> binding.getValue() != null).filter(binding -> TaskUtils.decideGroups(event, Arrays.asList(binding.getValue().split("\\s*,\\s*"))).a.contains(group)).toList();
     }
 
     private void prepareGroupMessage(String group, FailableBiConsumer<String, InlineKeyboardMarkup, TelegramApiException> doOnReady) throws TelegramApiException {
         final var userContextService = UserContextService.getInstance();
 
         final var event = ConfigurationHolder.getConfigurationFromSingleton().getEvent();
-        final var author = userContextService.findContextForExistingUser(authorId);
+        final var author = authorId == 0 ? null : userContextService.findContextForExistingUser(authorId);
 
         final var sj = prepareShortTaskMessage(author, task, type);
         sj.add("#tasks #tid" + id);
@@ -360,20 +347,48 @@ public class TaskContext {
             sj.add("");
             sj.add("🕵️‍♂️ <b>Текущий статус задачи:</b>");
             status = appendGroupStatus(sj, group, event);
+            if (chatId == 0 && isCheck() && isEnabled()) {
+                sj.add("Выберите ответ за свой зал. Можно ответить текстом на это сообщение. Текст заменит предыдущий ответ.");
+            }
             appendStateInformation(sj);
         }
 
         doOnReady.accept(sj.toString(), TaskKeyboardFormer.makeKeyboard(this, false, List.of(), status));
     }
 
+    /** Refresh only the card that was tapped; a stale action is not a new task event. */
+    public void refreshClickedMessage(Message message, String group) {
+        if (message.getChatId() == chatId && message.getMessageId() == messageId) {
+            updateMessage();
+            return;
+        }
+        if (message.getChatId() < 0) {
+            var binding = ChatMetaInformationService.getInstance().valueForChat(message.getChatId(), message.getMessageThreadId(), ChatMetaInformation.KEY_DEFAULT_GROUPS);
+            if (binding == null || binding.isBlank()) return;
+            var target = TaskUtils.decideGroups(ConfigurationHolder.getConfigurationFromSingleton().getEvent(), Arrays.asList(binding.split("\\s*,\\s*"))).a;
+            if (target.size() != 1) return;
+            group = target.getFirst();
+        }
+        if (group == null || !groups.contains(group)) return;
+        try {
+            prepareGroupMessage(group, (text, keyboard) -> TelegramBot.getInstance().sendMessageEdit(message.getChatId(), message.getMessageId(), cfg -> {
+                cfg.text(text);
+                cfg.replyMarkup(keyboard);
+            }));
+        } catch (TelegramApiException error) {
+            log.error("Failed to refresh clicked task card", error);
+        }
+    }
+
     public void updateMessage() {
+        if (chatId == 0) return; // A tracker publication has no Telegram source message.
         log.info("Updating task message...");
 
         try {
             final var userContextService = UserContextService.getInstance();
 
             final var event = ConfigurationHolder.getConfigurationFromSingleton().getEvent();
-            final var author = userContextService.findContextForExistingUser(authorId);
+            final var author = authorId == 0 ? null : userContextService.findContextForExistingUser(authorId);
 
             final var sj = prepareShortTaskMessage(author, task, type);
             sj.add("#tasks #tid" + id);
@@ -413,6 +428,7 @@ public class TaskContext {
 
         final var eventGroup = event.findGroupByName(group);
 
+        final var groupName = escapeHtml(eventGroup.getDisplayName());
         final var status = taskStatusChangeService.findMostRecent(id, eventGroup.getShortName());
         //log.debug ("Most recent status change for {} task and {} group : {}", id, group, status);
 
@@ -421,29 +437,34 @@ public class TaskContext {
         }
 
         if (status == null) {
-            sj.add("<i><u>" + eventGroup.getDisplayName() + ":</u></i> 🙈 Не заметили задание");
+            final var pending = chatId == 0 && isCheck() ? "Ждём ответ" : "🙈 Не заметили задание";
+            sj.add("<i><u>" + groupName + ":</u></i> " + pending);
         } else if (isCheck()) {
             final var changeAuthor = userContextService.findContextForExistingUser(status.getAuthorId());
 
             sj.add(
-                    "<i><u>" + eventGroup.getDisplayName() + ":</u></i> " + status.getContent() + " @" + changeAuthor.getUsername() + " в " + DateUtils.dateFormatShort.format(status.getChangeDate())
+                    "<i><u>" + groupName + ":</u></i> " + escapeHtml(status.getContent()) + " @" + changeAuthor.getUsername() + " в " + DateUtils.dateFormatShort.format(status.getChangeDate())
             );
         } else if (isQuestion()) {
             final var changeAuthor = userContextService.findContextForExistingUser(status.getAuthorId());
 
             sj.add(
-                    "<i><u>" + eventGroup.getDisplayName() + ":</u></i> @" + changeAuthor.getUsername() + " в " + DateUtils.dateFormatShort.format(status.getChangeDate())
+                    "<i><u>" + groupName + ":</u></i> @" + changeAuthor.getUsername() + " в " + DateUtils.dateFormatShort.format(status.getChangeDate())
             );
-            sj.add(status.getContent());
+            sj.add(escapeHtml(status.getContent()));
         } else if (isTask()) {
             final var changeAuthor = userContextService.findContextForExistingUser(status.getAuthorId());
 
-            sj.add("<i><u>" + eventGroup.getDisplayName() + ":</u></i> " + status.getContent());
+            sj.add("<i><u>" + groupName + ":</u></i> " + escapeHtml(status.getContent()));
             sj.add("⏰ " + DateUtils.dateFormat.format(status.getChangeDate()));
             sj.add("👤 @" + changeAuthor.getUsername());
         }
 
         return status;
+    }
+
+    private static String escapeHtml(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     private void appendStateInformation(StringJoiner sj) {
@@ -468,8 +489,8 @@ public class TaskContext {
         final var isQuestion = TYPE_QUESTION.equals(type);
         final var isTask = TYPE_TASK.equals(type);
         final var mentionAuthor = ConfigurationHolder.getConfigurationFromSingleton().isMentionTaskAuthor();
-        final var authorTag = "@" + user.getUsername();
-        final var authorSuffix = (mentionAuthor ? authorTag : "<code>" + authorTag + "</code>");
+        final var authorTag = user == null ? "" : "@" + escapeHtml(String.valueOf(user.getUsername()));
+        final var authorSuffix = user == null ? "трекера" : (mentionAuthor ? authorTag : "<code>" + authorTag + "</code>");
 
         if (isCheck) {
             sj.add("‼️ <b>Новая проверка от</b> " + authorSuffix + " ‼️");
@@ -483,7 +504,7 @@ public class TaskContext {
 
         sj.add("");
         //sj.add ("⏰ " + task);
-        sj.add(task);
+        sj.add(escapeHtml(task));
 
         return sj;
     }

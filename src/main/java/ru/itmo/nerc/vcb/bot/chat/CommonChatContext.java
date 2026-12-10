@@ -1,9 +1,12 @@
 package ru.itmo.nerc.vcb.bot.chat;
 
+import java.sql.SQLException;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Queue;
 import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentLinkedDeque;
@@ -12,6 +15,8 @@ import java.util.stream.Collectors;
 
 import org.antlr.v4.runtime.misc.Pair;
 import org.apache.commons.lang3.function.FailableRunnable;
+import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
+import ru.itmo.nerc.vcb.bot.chat.task.utils.TaskCallbacks;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.chat.Chat;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
@@ -20,6 +25,7 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import ru.itmo.nerc.vcb.bot.InlineQueryProcessor;
+import ru.itmo.nerc.vcb.bot.InlineQueryProcessor.ParsedQuery;
 import ru.itmo.nerc.vcb.bot.TelegramBot;
 import ru.itmo.nerc.vcb.bot.chat.ex.CommandProcessingException;
 import ru.itmo.nerc.vcb.bot.chat.ex.PendingAddedException;
@@ -30,6 +36,7 @@ import ru.itmo.nerc.vcb.bot.chat.pending.DelayedCommandProcessingPending;
 import ru.itmo.nerc.vcb.bot.chat.service.ChatContextService;
 import ru.itmo.nerc.vcb.bot.chat.service.ChatMetaInformationService;
 import ru.itmo.nerc.vcb.bot.chat.task.TaskContext;
+import ru.itmo.nerc.vcb.bot.chat.task.TaskDraft;
 import ru.itmo.nerc.vcb.bot.chat.task.TaskState;
 import ru.itmo.nerc.vcb.bot.chat.task.service.TaskContextService;
 import ru.itmo.nerc.vcb.bot.chat.task.service.TaskStatusChangeService;
@@ -55,6 +62,7 @@ public class CommonChatContext implements ChatContext {
     protected final Integer messageThreadId;
 
     protected final Deque<ChatPending> pendings = new ConcurrentLinkedDeque<>();
+    private final Map<Long, TaskDraft> drafts = new HashMap<>();
 
     public CommonChatContext(Chat chat) {
         this(chat, null);
@@ -88,6 +96,40 @@ public class CommonChatContext implements ChatContext {
                 final var command = callback.substring(0, commandFinishIndex);
                 final var argument = callback.substring(commandFinishIndex + 1);
 
+                if (TaskCallbacks.guarded(command)) {
+                    final var callbackId = update.getCallbackQuery().getId();
+                    final boolean answering = ANSWER_TASK_COMMAND.equals(command);
+                    String feedback = "Готово.";
+                    boolean failed = false;
+                    try {
+                        if (!canCall(user, answering ? UserRole.PARTICIPANT : UserRole.MODERATOR)) {
+                            throw new CommandProcessingException("Сначала завершите предыдущее действие.");
+                        }
+                        final var task = taskContextService.findContext(TaskCallbacks.taskId(argument));
+                        if (task == null) throw new CommandProcessingException("Задача не найдена.");
+                        // The same monitor protects edits/state transitions and the guard+mutation pair.
+                        synchronized (task) {
+                            String checked;
+                            try {
+                                checked = TaskCallbacks.checkedArgument(task, argument, answering);
+                            } catch (CommandProcessingException stale) {
+                                task.refreshClickedMessage(message, user.getGroup());
+                                throw stale;
+                            }
+                            if (answering) {
+                                if (message.getChat().isUserChat()) user.setPrivateChatId(chatId);
+                                feedback = answerToTask(user, message, checked, "callback:" + callbackId) ? "Ответ вашего зала сохранён." : "Ответ не изменился.";
+                            } else processCommand(user, message, new Pair<>(command, checked));
+                        }
+                    } catch (CommandProcessingException cpe) {
+                        failed = true;
+                        feedback = cpe.getMessage().replaceAll("<[^>]+>", "");
+                        if (feedback.length() > 200) feedback = "Откройте актуальную карточку и повторите действие.";
+                    }
+                    TelegramBot.getInstance().getTelegramClient().executeAsync(
+                            AnswerCallbackQuery.builder().callbackQueryId(callbackId).text(feedback).showAlert(failed).build());
+                    return true;
+                }
                 try {
                     processCommand(user, message, new Pair<>(command, argument));
                     return true;
@@ -101,7 +143,6 @@ public class CommonChatContext implements ChatContext {
             user = userContextService.findContextForUser(message.getFrom());
 
             final var commands = ChatUtils.fetchCommand(message);
-            log.info("Fetched commands: {}", commands);
 
             if (message.getReplyToMessage() != null && message.getReplyToMessage().hasText()) {
                 final var replyTo = message.getReplyToMessage();
@@ -111,7 +152,11 @@ public class CommonChatContext implements ChatContext {
                     final var taskId = Long.parseLong(taskIdMatcher.group(1));
 
                     try {
-                        processCommand(user, message, new Pair<>(ANSWER_TASK_COMMAND, "id " + taskId + "; answer " + message.getText()));
+                        if (message.getChat().isUserChat()) {
+                            user.setPrivateChatId(chatId);
+                        }
+                        final var answerer = user;
+                        checkAndCall(answerer, UserRole.PARTICIPANT, () -> saveAnswer(answerer, message, taskId, message.getText(), messageReference(message)));
                         return true;
                     } catch (CommandProcessingException cpe) {
                         processCommandProcessingException(user, message, cpe);
@@ -172,14 +217,20 @@ public class CommonChatContext implements ChatContext {
     public void processCommand(UserContext user, Message message, Pair<String, String> command) throws CommandProcessingException, TelegramApiException {
         switch (command.a) {
             case ANSWER_TASK_COMMAND ->
-                checkAndCall(user, UserRole.PARTICIPANT, () -> answerToTask(user, message, command.b));
+                checkAndCall(user, UserRole.PARTICIPANT, () -> answerToTask(user, message, command.b, messageReference(message)));
             case "/activationtask" ->
                 checkAndCall(user, UserRole.MODERATOR, () -> changeTaskActivation(user, message, command.b));
             case "/cancellationtask" ->
                 checkAndCall(user, UserRole.MODERATOR, () -> changeTaskCancellation(user, command.b));
             case "/finallizationtask" ->
                 checkAndCall(user, UserRole.MODERATOR, () -> changeTaskFinalization(user, command.b));
-            case "/createtask" -> checkAndCall(user, UserRole.MODERATOR, () -> createTask(user, message, command.b));
+            case "/publishhall" -> checkAndCall(user, UserRole.MODERATOR, () -> publishDraft(user, command.b));
+            case "/createtask" ->
+                checkAndCall(user, UserRole.MODERATOR, () -> createTask(user, InlineQueryProcessor.parseQuery(command.b)));
+            case "/drafttask" ->
+                checkAndCall(user, UserRole.MODERATOR, () -> showDraft(user, message, command.b));
+            case "/publishdraft" ->
+                checkAndCall(user, UserRole.MODERATOR, () -> publishDraft(user, message, command.b));
             case "/dropmessage" -> checkAndCall(user, UserRole.UNKNOWN, () -> dropMessage(message));
             case "/edittask" -> checkAndCall(user, UserRole.MODERATOR, () -> editTask(user, message, command.b));
             case "/pingtask" -> checkAndCall(user, UserRole.MODERATOR, () -> pingTask(user, command.b));
@@ -202,14 +253,17 @@ public class CommonChatContext implements ChatContext {
         }
     }
 
+    private boolean canCall(UserContext user, UserRole requiredRole) throws CommandProcessingException {
+        if (!user.hasPermissions(requiredRole)) {
+            throw new CommandProcessingException("Недостаточно прав для выполнения этой операции");
+        }
+        return pendings.isEmpty() || !pendings.peek().isBlocking();
+    }
+
     protected boolean checkAndCall(
                                    UserContext user, UserRole requiredRole, FailableRunnable<CommandProcessingException> call
     ) throws TelegramApiException, CommandProcessingException {
-        if (!user.hasPermissions(requiredRole)) {
-            throw new CommandProcessingException("Недостаточно прав для выполнениия этой операции");
-        }
-
-        if (pendings.isEmpty() || !pendings.peek().isBlocking()) {
+        if (canCall(user, requiredRole)) {
             call.run();
             return true;
         } else {
@@ -246,16 +300,26 @@ public class CommonChatContext implements ChatContext {
         return resolvedAtLeastOne;
     }
 
-    private void answerToTask(UserContext user, Message message, String query) throws CommandProcessingException {
+    private static String messageReference(Message message) {
+        return "message:" + message.getChatId() + ":" + message.getMessageId();
+    }
+
+    private boolean answerToTask(UserContext user, Message message, String query, String reference) throws CommandProcessingException {
         final var parsedQuery = InlineQueryProcessor.parseQuery(query);
         TaskCommandValidator.checkError(parsedQuery);
         TaskCommandValidator.checkAnswer(parsedQuery);
         TaskCommandValidator.checkId(parsedQuery);
-        final var id = parsedQuery.getId();
+        return saveAnswer(user, message, parsedQuery.getId(), parsedQuery.getAnswer(), reference);
+    }
 
-        TaskCommandValidator.checkUserGroup(user, id);
-
-        final var answer = parsedQuery.getAnswer();
+    boolean saveAnswer(UserContext user, Message message, long id, String answer, String reference) throws CommandProcessingException {
+        var binding = chatId < 0 ? chatMetaInformationService.findOrCreateByChatAndKey(chatId, messageThreadId, ChatMetaInformation.KEY_DEFAULT_GROUPS).getValue() : null;
+        boolean bound = binding != null && !binding.isBlank();
+        if (!bound) TaskCommandValidator.checkUserGroup(user, id);
+        var halls = bound ? ru.itmo.nerc.vcb.bot.chat.task.utils.TaskUtils.decideGroups(ConfigurationHolder.getConfigurationFromSingleton().getEvent(), java.util.Arrays.asList(binding.split("\\s*,\\s*"))).a : java.util.List.of(user.getGroup());
+        if (answer.isBlank()) {
+            throw new CommandProcessingException("Введите ответ зала или выберите кнопку проверки.");
+        }
 
         final var task = taskContextService.findContext(id);
         if (task == null) {
@@ -264,17 +328,78 @@ public class CommonChatContext implements ChatContext {
             throw new CommandProcessingException("<b>Ответ не был записан:</b>\nЗадача " + task.getState().getPresentation() + " и изменить ответ в данный момент нельзя");
         }
 
-        taskStatusChangeService.addChange(task, answer, message, user);
+        if (halls.isEmpty() || (task.isCheck() || task.getChatId() == 0) && !task.getGroups().containsAll(halls)) {
+            throw new CommandProcessingException("Эта проверка не адресована вашему залу.");
+        }
+        try {
+            if (!(bound ? taskStatusChangeService.recordBound(task, answer, message, user, reference, halls) : taskStatusChangeService.record(task, answer, message, user, reference))) {
+                return false;
+            }
+        } catch (SQLException e) {
+            log.error("Failed to save answer for task {}", id, e);
+            throw new CommandProcessingException("Не удалось сохранить ответ. Повторите попытку.");
+        }
 
         task.updateMessage();
-        task.broadcastTaskUpdateForGroup(user.getGroup(), false);
+        for (var hall : halls) task.broadcastTaskUpdateForGroup(hall, false);
+        return true;
     }
 
-    private void createTask(UserContext user, Message message, String query) throws CommandProcessingException {
-        final var parsedQuery = InlineQueryProcessor.parseQuery(query);
+    private void publishDraft(UserContext user, String argument) throws CommandProcessingException {
+        var parts = argument.split(" ", 2);
+        try {
+            var draft = HallCompose.load(user.getUserId());
+            if (parts.length != 2 || !draft.key().equals(parts[0]) || draft.groups().isEmpty() || !java.util.List.of(TaskContext.TYPE_CHECK, TaskContext.TYPE_QUESTION, TaskContext.TYPE_TASK).contains(parts[1])) {
+                throw new CommandProcessingException("Черновик изменился. Вернитесь в меню бота и выберите чат заново.");
+            }
+            var parsed = new ru.itmo.nerc.vcb.bot.InlineQueryProcessor.ParsedQuery();
+            parsed.setType(parts[1]);
+            parsed.setTask(draft.title());
+            parsed.setGroups(draft.groups());
+            createTask(user, parsed);
+        } catch (TelegramApiException e) {
+            throw new CommandProcessingException("Не удалось прочитать черновик. Попробуйте ещё раз.");
+        }
+    }
+
+    private void showDraft(UserContext user, Message message, String query) throws CommandProcessingException {
+        final var previous = drafts.get(user.getUserId());
+        final var draft = TaskDraft.parse(query, previous, ConfigurationHolder.getConfigurationFromSingleton().getEvent());
+        try {
+            final var preview = TelegramBot.getInstance().sendMessage(chatId, messageThreadId, cfg -> {
+                cfg.parseMode(null);
+                cfg.text(draft.preview());
+                cfg.replyMarkup(draft.keyboard());
+            });
+            drafts.put(user.getUserId(), draft.withMessage(preview));
+            if (previous != null) {
+                dropMessage(previous.message());
+            }
+            dropMessage(message);
+        } catch (TelegramApiException tapie) {
+            log.error("Failed to send task draft", tapie);
+        }
+    }
+
+    private void publishDraft(UserContext user, Message message, String type) throws CommandProcessingException {
+        final var draft = drafts.get(user.getUserId());
+        if (draft == null || !draft.message().getMessageId().equals(message.getMessageId()) || draft.groups().isEmpty()) {
+            throw new CommandProcessingException("Откройте свой актуальный черновик с выбранными группами.");
+        }
+        final var query = new ParsedQuery();
+        query.setTask(draft.task());
+        query.setGroups(draft.groups());
+        query.setType(type);
+        createTask(user, query);
+        drafts.remove(user.getUserId());
+        dropMessage(message);
+    }
+
+    private void createTask(UserContext user, ParsedQuery parsedQuery) throws CommandProcessingException {
         TaskCommandValidator.checkError(parsedQuery);
         TaskCommandValidator.checkTask(parsedQuery);
         TaskCommandValidator.checkType(parsedQuery);
+
 
         final var task = parsedQuery.getTask();
         final var type = parsedQuery.getType();
@@ -293,6 +418,7 @@ public class CommonChatContext implements ChatContext {
             }
         } catch (TelegramApiException tapie) {
             log.error("Failed to send message", tapie);
+            throw new CommandProcessingException("Не удалось опубликовать задачу. Попробуйте ещё раз.");
         }
     }
 
@@ -379,7 +505,7 @@ public class CommonChatContext implements ChatContext {
         parsedQuery.setEvent(event);
 
         final var includeGroups = parsedQuery.getIncludeGroups();
-        taskContext.setTask(task).setType(type).setGroups(includeGroups);
+        taskContext.editDetails(task, type, includeGroups);
 
         for (final var group : taskContext.getGroups()) {
             taskContext.broadcastTaskUpdateForGroup(group, true);

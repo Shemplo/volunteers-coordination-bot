@@ -1,5 +1,6 @@
 package ru.itmo.nerc.vcb.bot;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -43,6 +44,8 @@ import ru.itmo.nerc.vcb.cfg.ConfigurationHolder;
 import ru.itmo.nerc.vcb.utils.thread.RunnableActivity;
 import ru.itmo.nerc.vcb.utils.thread.SupervisedRunnable;
 
+import static ru.itmo.nerc.vcb.bot.chat.task.TaskDraft.isEditQuery;
+
 @Slf4j
 @NoArgsConstructor(access = AccessLevel.PRIVATE)
 public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnable {
@@ -68,6 +71,7 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
     private static final String MESSAGE_ICON = "https://cdn.iconscout.com/icon/premium/png-256-thumb/message-2816681-2338234.png?f=webp&w=128";
     private static final String NEED_HELP_ICON = "https://cdn.iconscout.com/icon/premium/png-256-thumb/need-help-1-890042.png?f=webp&w=128";
     private static final String OK_ICON = "https://cdn.iconscout.com/icon/premium/png-256-thumb/ok-42-837715.png?f=webp&w=128";
+    private static final String DRAFT_ICON = "https://cdn.iconscout.com/icon/premium/png-256-thumb/pencil-9402098.png?f=png&w=128";
 
     private final ChatMetaInformationService chatMetaInformationService = ChatMetaInformationService.getInstance();
     private final TaskContextService taskContextService = TaskContextService.getInstance();
@@ -109,6 +113,26 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
         final var query = update.getInlineQuery().getQuery().trim();
         log.info("Query: {}", query);
 
+        if (query.startsWith("hall-")) {
+            var draft = ru.itmo.nerc.vcb.bot.chat.HallCompose.load(user.getUserId());
+            var results = new ArrayList<InlineQueryResult>();
+            if (user.hasPermissions(UserRole.MODERATOR) && draft.key().equals(query) && !draft.groups().isEmpty()) {
+                for (var option : TASK_QUERY_SUGGESTIONS) {
+                    String command = "/publishhall " + draft.key() + " " + option.getType() + "\n/dropmessage";
+                    results.add(InlineQueryResultArticle.builder().id(UUID.nameUUIDFromBytes(command.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString()).title(option.getDisplayType()).description(prepareTaskPreviewMessage(draft.title(), draft.groups(), List.of())).inputMessageContent(InputTextMessageContent.builder().messageText(command).build()).build());
+                }
+            } else {
+                results.add(prepareErrorResult("Черновик изменился", "Вернитесь в личный чат и ещё раз выберите публикацию."));
+            }
+            TelegramBot.getInstance().sendInlineQueryResult(update.getInlineQuery(), results);
+            return true;
+        }
+        if (isEditQuery(query)) {
+            final var result = user.hasPermissions(UserRole.MODERATOR) ? prepareDraftTaskResult("Обновить черновик", query.substring(query.indexOf(';') + 1).trim(), query) : prepareErrorResult("Недостаточно прав", "У Вас недостаточно прав для создания задачи");
+            TelegramBot.getInstance().sendInlineQueryResult(update.getInlineQuery(), List.of(result));
+            return true;
+        }
+
         final var parsedQuery = parseQuery(query);
         log.info("Parsed query: {}", parsedQuery);
 
@@ -116,6 +140,10 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
         parsedQuery.setEvent(event);
 
         final var options = new ArrayList<InlineQueryResult>();
+        final var draftText = draftText(query, parsedQuery);
+        if (user.hasPermissions(UserRole.MODERATOR) && !draftText.isBlank()) {
+            options.add(prepareDraftTaskResult("Открыть конструктор задач", draftText, draftText));
+        }
         if (parsedQuery.getError() != null) {
             options.add(prepareErrorResult("Ошибка в запросе", parsedQuery.getError()));
         } else if (parsedQuery.getTask() != null) {
@@ -143,34 +171,36 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
                 }
             }
         } else if (parsedQuery.getAnswer() != null) {
-            if (user.getGroup() == null) {
-                options.add(prepareErrorResult("Невозможно обновить статус задачи", "Вы не состоите ни в какой группе"));
+            if (parsedQuery.getId() == null) {
+                options.add(prepareErrorResult("Невозможно обновить статус задачи", "Не указан идентификатор (id)"));
             } else {
-                if (parsedQuery.getId() == null) {
-                    options.add(prepareErrorResult("Невозможно обновить статус задачи", "Не указан идентификатор (id)"));
-                } else if (parsedQuery.getId() != null) {
-                    final var task = taskContextService.findContext(parsedQuery.getId());
-                    if (task != null && task.isEnabled()) {
-                        final var status = taskStatusChangeService.addNoticedChange(task, "👀 Заметили задание", user);
-                        if (status != null) {
-                            task.updateMessage();
-                            task.broadcastTaskForGroup(user.getGroup(), task);
+                final var task = taskContextService.findContext(parsedQuery.getId());
+                if (task == null) {
+                    options.add(prepareErrorResult("Невозможно обновить статус задачи", "Указан неверный идентификатор (id)"));
+                } else
+                    if (!user.hasPermissions(UserRole.PARTICIPANT)) {
+                        options.add(prepareErrorResult("Невозможно обновить статус задачи", "Проверка недоступна для вашей группы"));
+                    } else if (!task.isEnabled()) {
+                        options.add(prepareErrorResult("Невозможно обновить статус задачи", "Задача " + task.getState().getPresentation()));
+                    } else {
+                        try {
+                            if (user.getGroup() != null && taskStatusChangeService.record(task, "👀 Заметили задание", null, user, null)) {
+                                task.updateMessage();
+                                if (task.getChatId() == 0) task.broadcastTaskUpdateForGroup(user.getGroup(), false);
+                                else task.broadcastTaskForGroup(user.getGroup(), task);
+                            }
+                        } catch (SQLException e) {
+                            log.error("Failed to save check preview for task {}", task.getId(), e);
+                        }
+                        if (parsedQuery.getAnswer().isEmpty()) {
+                            options.add(prepareAnswerResult(parsedQuery.getId(), "Уже смотрим", EYES_ICON));
+                            options.add(prepareAnswerResult(parsedQuery.getId(), "Нужна помощь ТК", NEED_HELP_ICON));
+                            options.add(prepareAnswerResult(parsedQuery.getId(), "Починили/исправили", FIXED_ICON));
+                            options.add(prepareAnswerResult(parsedQuery.getId(), "Всё в порядке", OK_ICON));
+                        } else {
+                            options.add(prepareAnswerResult(parsedQuery.getId(), parsedQuery.getAnswer(), MESSAGE_ICON));
                         }
                     }
-
-                    if (task == null) {
-                        options.add(prepareErrorResult("Невозможно обновить статус задачи", "Указан неверный идентификатор (id)"));
-                    } else if (task.isDisabled() || task.isCancelled()) {
-                        options.add(prepareErrorResult("Невозможно обновить статус задачи", "Задача " + task.getState().getPresentation()));
-                    } else if (parsedQuery.getAnswer().length() == 0) {
-                        options.add(prepareAnswerResult(parsedQuery.getId(), "Уже смотрим", EYES_ICON));
-                        options.add(prepareAnswerResult(parsedQuery.getId(), "Нужна помощь ТК", NEED_HELP_ICON));
-                        options.add(prepareAnswerResult(parsedQuery.getId(), "Починили/исправили", FIXED_ICON));
-                        options.add(prepareAnswerResult(parsedQuery.getId(), "Всё в порядке", OK_ICON));
-                    } else {
-                        options.add(prepareAnswerResult(parsedQuery.getId(), parsedQuery.getAnswer(), MESSAGE_ICON));
-                    }
-                }
             }
         } else if (parsedQuery.getKey() != null) {
             options.add(prepareMetaInformationResult(parsedQuery.getKey(), parsedQuery.getValue()));
@@ -236,6 +266,10 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
 
     private InlineQueryResult prepareErrorResult(String title, String error) {
         return InlineQueryResultArticle.builder().id(UUID.randomUUID().toString()).title(title).description(error).thumbnailUrl(EXCLAMATION_ICON).inputMessageContent(InputTextMessageContent.builder().messageText("/dropmessage").build()).build();
+    }
+
+    private InlineQueryResult prepareDraftTaskResult(String title, String description, String query) {
+        return InlineQueryResultArticle.builder().id(UUID.randomUUID().toString()).title(title).description(description).thumbnailUrl(DRAFT_ICON).inputMessageContent(InputTextMessageContent.builder().messageText("/drafttask %s".formatted(query)).build()).build();
     }
 
     private List<InlineQueryResult> prepareTasksResult(ParsedQuery parsedQuery, Pair<List<String>, List<String>> decidedGroups) {
@@ -314,5 +348,12 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
                     "Задача на проверку холлов", "Сделать задачей на проверку холлов", TaskContext.TYPE_CHECK, "https://cdn.iconscout.com/icon/premium/png-256-thumb/satisfy-icon-svg-download-png-2074811.png?f=webp&w=64"
             )
     );
+
+    public static String draftText(String input, ParsedQuery parsedQuery) {
+        if (parsedQuery.error != null || parsedQuery.groups != null || parsedQuery.id != null || parsedQuery.answer != null || parsedQuery.key != null || parsedQuery.value != null || parsedQuery.type != null) {
+            return "";
+        }
+        return parsedQuery.task == null ? input : parsedQuery.task;
+    }
 
 }

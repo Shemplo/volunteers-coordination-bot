@@ -1,7 +1,7 @@
 package ru.itmo.nerc.vcb.bot;
 
-import java.net.InetSocketAddress;
-import java.net.Proxy;
+import java.io.IOException;
+import java.sql.SQLException;
 import java.util.Collection;
 import java.util.List;
 import java.util.function.Consumer;
@@ -27,7 +27,10 @@ import org.telegram.telegrambots.meta.generics.TelegramClient;
 
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import ru.itmo.nerc.vcb.bot.chat.PrivateScreens;
 import ru.itmo.nerc.vcb.bot.chat.service.ChatContextService;
+import ru.itmo.nerc.vcb.bot.tracker.TrackerBridge;
+import ru.itmo.nerc.vcb.bot.tracker.HallDispatch;
 import ru.itmo.nerc.vcb.cfg.ConfigurationHolder;
 import ru.itmo.nerc.vcb.client.HttpClientHolder;
 import ru.itmo.nerc.vcb.utils.thread.ThreadsPool;
@@ -60,21 +63,66 @@ public class TelegramBot implements LongPollingSingleThreadUpdateConsumer {
     @Getter
     private final TelegramClient telegramClient;
 
+    private final TrackerBridge trackerBridge;
+    private final PrivateScreens privateScreens;
+    private final HallDispatch halls;
+
     @SuppressWarnings("unused")
     private final ThreadsPool threadsPool;
 
     public TelegramBot(TelegramClient telegramClient) {
         this.telegramClient = telegramClient;
+        halls = startHallDispatch(telegramClient);
+        this.privateScreens = new PrivateScreens(telegramClient, halls);
+        trackerBridge = startTrackerBridge(telegramClient, halls);
 
         // TODO Shutdown it gracefully (but actually it's a daemon)
         threadsPool = new ThreadsPool(1, 32, "iq-processor-", () -> inlineQueryProcessor);
     }
 
+    private static HallDispatch startHallDispatch(TelegramClient client) {
+        try {
+            return new HallDispatch(client);
+        } catch (SQLException e) {
+            log.error("Cannot initialize the hall delivery queue", e);
+            return null;
+        }
+    }
+
+    private static TrackerBridge startTrackerBridge(TelegramClient client, HallDispatch halls) {
+        try {
+            return TrackerBridge.fromEnvironment(client, halls);
+        } catch (IOException | IllegalArgumentException e) {
+            // Invalid configuration can include credentials in exception messages.
+            log.error("Tracker integration disabled at startup ({}). Native bot commands remain available.", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    public boolean hasPersonalAssignments() {
+        return trackerBridge != null;
+    }
+
+    public void close() {
+        if (trackerBridge != null) {
+            trackerBridge.close();
+        }
+        if (halls != null) halls.close();
+    }
+
     @Override
     public void consume(Update update) {
-        log.info("Received update: {}", update);
+        log.info("Received update {}", update.getUpdateId());
 
         try {
+            var messageText = update.hasMessage() ? update.getMessage().getText() : null;
+            boolean legacyCommand = messageText != null && messageText.strip().matches("/(?:start|help|mygroup)(?:@\\w+)?");
+            if (!legacyCommand && privateScreens.consume(update, trackerBridge)) {
+                return;
+            }
+            if (TrackerBridge.consume(update, telegramClient, trackerBridge)) {
+                return;
+            }
             if (update.hasInlineQuery()) {
                 // This will process updates asynchronously
                 inlineQueryProcessor.addInlineQueryToQueue(update);

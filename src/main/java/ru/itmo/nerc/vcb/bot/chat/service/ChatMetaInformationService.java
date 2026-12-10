@@ -53,6 +53,19 @@ public class ChatMetaInformationService {
         });
     }
 
+    public String valueForChat(long chatId, Integer thread, String key) {
+        return DatabaseService.getInstance().mapWrappedOrNull(connection -> {
+            try (var query = connection.prepareStatement("SELECT value FROM chat_meta_information WHERE chat_id=? AND message_thread_id=? AND information_key=?")) {
+                query.setLong(1, chatId);
+                query.setInt(2, thread == null ? 0 : thread);
+                query.setString(3, Base64.getEncoder().encodeToString(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                try (var row = query.executeQuery()) {
+                    return row.next() ? row.getString(1) : null;
+                }
+            }
+        });
+    }
+
     public List<ChatMetaInformation> findByKey(String key) {
         // We can't just filter values from `key2metaInf` because it's cache and can be not fulfilled
         return DatabaseService.getInstance().mapWrappedOrNull(connection -> {

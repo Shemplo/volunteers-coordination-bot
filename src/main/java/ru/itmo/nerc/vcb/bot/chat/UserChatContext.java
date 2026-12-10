@@ -6,6 +6,7 @@ import java.util.StringJoiner;
 import java.util.stream.Collectors;
 
 import org.antlr.v4.runtime.misc.Pair;
+import org.telegram.telegrambots.meta.api.methods.AnswerCallbackQuery;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.chat.Chat;
 import org.telegram.telegrambots.meta.api.objects.message.Message;
@@ -20,6 +21,7 @@ import ru.itmo.nerc.vcb.bot.chat.task.TaskContext;
 import ru.itmo.nerc.vcb.bot.chat.utils.ChatUtils;
 import ru.itmo.nerc.vcb.bot.user.UserContext;
 import ru.itmo.nerc.vcb.bot.user.UserRole;
+import ru.itmo.nerc.vcb.bot.user.UserContextService;
 import ru.itmo.nerc.vcb.cfg.BotEventConfiguration.EventGroup;
 import ru.itmo.nerc.vcb.cfg.ConfigurationHolder;
 
@@ -35,7 +37,6 @@ public class UserChatContext extends CommonChatContext {
         if (update.hasMessage() && update.getMessage().hasText()) {
             final var message = update.getMessage();
             final var commands = ChatUtils.fetchCommand(message);
-            log.info("Fetched commands: {}", commands);
 
             final var user = userContextService.findContextForUser(message.getFrom());
 
@@ -45,12 +46,19 @@ public class UserChatContext extends CommonChatContext {
         }
 
         log.info("Delegate update to parent chat context...");
-        if (!super.onUpdateReceived(update)) {
+        boolean handled = super.onUpdateReceived(update);
+        if (update.hasCallbackQuery()) {
+            var callback = update.getCallbackQuery();
+            if (callback.getData() != null && callback.getData().startsWith("group ")) {
+                var response = AnswerCallbackQuery.builder().callbackQueryId(callback.getId());
+                if (!handled) response.text("Этот выбор зала устарел. Откройте /join ещё раз.");
+                TelegramBot.getInstance().getTelegramClient().executeAsync(response.build());
+                return true;
+            }
+        } else if (!handled && update.hasMessage()) {
             TelegramBot.getInstance().setReactionOnMessage(update.getMessage(), "🙈");
-            return false;
-        } else {
-            return true;
         }
+        return handled;
     }
 
     @Override
@@ -105,7 +113,7 @@ public class UserChatContext extends CommonChatContext {
         throw new CommandProcessingException("Неправильный код. Попробуйте ещё раз 😢");
     }
 
-    private void printHelp(UserContext user) {
+    static String helpText(UserContext user, boolean tracker) {
         final var sj = new StringJoiner("\n");
         sj.add("<b>Базовые команды:</b>");
         sj.add("");
@@ -160,6 +168,11 @@ public class UserChatContext extends CommonChatContext {
         }
 
         sj.add("");
+        if (tracker) {
+            sj.add("/tasks — Мои назначения в трекере");
+            sj.add("/newtask описание — Создать задачу и выбрать команды");
+            sj.add("");
+        }
         sj.add("<b>Прочие обозначения:</b>");
         sj.add("");
         sj.add("<i>Буквы перед описаанием команды:</i>");
@@ -171,9 +184,13 @@ public class UserChatContext extends CommonChatContext {
         sj.add("Символ <code>?</code> у параметра — Если параметр отсутсвует в сообщении, то он будет запрошен в интерактивном режиме");
         sj.add("Символ <code>...</code> у параметра — Вместо этого параметра ожидается список параметров (которые перечислены ниже), разделённых <code>;</code>");
 
+        return sj.toString();
+    }
+
+    private void printHelp(UserContext user) {
         try {
             TelegramBot.getInstance().sendMessage(chatId, cfg -> {
-                cfg.text(sj.toString());
+                cfg.text(helpText(user, false));
             });
         } catch (TelegramApiException tapie) {
             log.error("Failed to send message", tapie);
@@ -190,6 +207,23 @@ public class UserChatContext extends CommonChatContext {
         } catch (TelegramApiException tapie) {
             log.error("Failed to send message", tapie);
         }
+    }
+
+    record GroupInfo(String description, List<String> members) {
+        String text(int offset, int limit) {
+            if (members.isEmpty()) return description;
+            return description + String.join(", ", members.stream().skip(offset).limit(limit).toList());
+        }
+    }
+
+    static GroupInfo myGroup(UserContext user) {
+        if (user.getGroup() == null) return new GroupInfo("Вы не состоите ни в какой группе", List.of());
+        var group = ConfigurationHolder.getConfigurationFromSingleton().getEvent().findGroupByName(user.getGroup());
+        if (group == null) return new GroupInfo("Неизвестная группа", List.of());
+
+        var members = UserContextService.getInstance().findGroupMembers(group.getShortName()).stream().map(UserContext::getUsername).filter(Objects::nonNull).sorted().map(name -> "@" + name).toList();
+        String text = "Вы состоите в группе " + group.getDisplayName() + " и будете получать все уведомления о задачах, назначенных этой группе\n\n" + "Участники группы (всего " + members.size() + "): ";
+        return new GroupInfo(text, members);
     }
 
     private void printUserGroupInfo(UserContext user) throws CommandProcessingException {
@@ -265,8 +299,8 @@ public class UserChatContext extends CommonChatContext {
         final var event = ConfigurationHolder.getConfigurationFromSingleton().getEvent();
         final var groups = event.getGroups().stream().map(EventGroup::getShortName).toList();
         for (final var member : userContextService.findGroupsMembers(groups)) {
-            if (member.getUsername() != null) {
-                member.setGroup(null);
+            member.setGroup(null);
+            if (member.getPrivateChatId() != 0) {
 
                 try {
                     TelegramBot.getInstance().sendMessage(member.getPrivateChatId(), cfg -> {
