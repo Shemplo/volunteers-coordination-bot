@@ -4,6 +4,8 @@ Telegram bot for managin processes taking place at the event venue performed by 
 Bot allows to submit tasks and follow the completion status. 
 Also bot can provide some helpful information about the event.
 
+A field guide covers hall readiness checks, personal assignments and the local tracker connection. [Работа с проверками и назначениями](docs/hall-operator.md)
+
 ### Installing bot
 
 1. Choose existing telegram bot (or create new one with [@BotFather](https://t.me/BotFather)) which will be used for sending and handling messages.

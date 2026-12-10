@@ -50,6 +50,45 @@ public class DatabaseService {
                         CREATE INDEX IF NOT EXISTS group_id ON user (subscription_group)
                     """).execute();
 
+            try (var schema = connection.createStatement()) {
+                schema.execute("""
+                        CREATE TABLE IF NOT EXISTS hall_compose (
+                            chat_id INTEGER PRIMARY KEY, title TEXT NOT NULL, selected_groups TEXT NOT NULL,
+                            task_id INTEGER NOT NULL, original_version TEXT NOT NULL
+                        )
+                        """);
+                schema.execute("""
+                        CREATE TABLE IF NOT EXISTS private_screen_commands (
+                            chat_id INTEGER NOT NULL, update_id INTEGER NOT NULL, created_at INTEGER NOT NULL,
+                            PRIMARY KEY(chat_id, update_id)
+                        )
+                        """);
+                boolean hasDraftType;
+                try (var columns = schema.executeQuery("SELECT 1 FROM pragma_table_info('hall_compose') WHERE name = 'publication_type'")) {
+                    hasDraftType = columns.next();
+                }
+                if (!hasDraftType)
+                    schema.execute("ALTER TABLE hall_compose ADD COLUMN publication_type TEXT NOT NULL DEFAULT 'task'");
+                boolean hasOriginMessage;
+                try (var columns = schema.executeQuery("SELECT 1 FROM pragma_table_info('private_screen_commands') WHERE name = 'message_id'")) {
+                    hasOriginMessage = columns.next();
+                }
+                if (!hasOriginMessage)
+                    schema.execute("ALTER TABLE private_screen_commands ADD COLUMN message_id INTEGER NOT NULL DEFAULT 0");
+                schema.execute("""
+                        CREATE TABLE IF NOT EXISTS private_screen (
+                            chat_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL,
+                            page TEXT NOT NULL, revision INTEGER NOT NULL,
+                            update_id INTEGER NOT NULL, updated_at INTEGER NOT NULL
+                        )
+                        """);
+                boolean hasHallDescription;
+                try (var columns = schema.executeQuery("SELECT 1 FROM pragma_table_info('private_screen') WHERE name = 'hall_description'")) {
+                    hasHallDescription = columns.next();
+                }
+                if (!hasHallDescription)
+                    schema.execute("ALTER TABLE private_screen ADD COLUMN hall_description TEXT");
+            }
             // Task
             connection.prepareStatement("""
                         CREATE TABLE IF NOT EXISTS task (
@@ -106,6 +145,24 @@ public class DatabaseService {
                         )
                     """).execute();
             addMessageThreads(connection);
+            try (final var migration = connection.createStatement()) {
+                final boolean hasCallbackRevision;
+                try (final var columns = migration.executeQuery("SELECT 1 FROM pragma_table_info('task') WHERE name = 'callback_revision'")) {
+                    hasCallbackRevision = columns.next();
+                }
+                if (!hasCallbackRevision)
+                    migration.execute("ALTER TABLE task ADD COLUMN callback_revision INTEGER NOT NULL DEFAULT 0");
+                final boolean hasAnswerRef;
+                try (final var columns = migration.executeQuery("SELECT 1 FROM pragma_table_info('task_status_change') WHERE name = 'answer_ref'")) {
+                    hasAnswerRef = columns.next();
+                }
+                if (!hasAnswerRef) {
+                    migration.execute("ALTER TABLE task_status_change ADD COLUMN answer_ref TEXT");
+                }
+                migration.execute("CREATE UNIQUE INDEX IF NOT EXISTS task_answer_ref ON task_status_change(task_id, answer_ref)");
+                migration.execute("CREATE INDEX IF NOT EXISTS task_group_latest ON task_status_change(task_id, subscription_group, id DESC)");
+                migration.execute("CREATE INDEX IF NOT EXISTS checks_by_topic ON task(chat_id, message_thread_id, id DESC) WHERE type='check'");
+            }
         });
     }
 

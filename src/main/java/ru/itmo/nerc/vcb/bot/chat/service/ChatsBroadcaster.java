@@ -2,10 +2,8 @@ package ru.itmo.nerc.vcb.bot.chat.service;
 
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.function.Consumer;
 
 import org.apache.commons.lang3.function.FailableRunnable;
-import org.telegram.telegrambots.meta.api.objects.message.Message;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 
@@ -68,15 +66,8 @@ public class ChatsBroadcaster implements SupervisedRunnable {
         return tasksQueue.isEmpty() ? RunnableActivity.IDLE : RunnableActivity.RUNNING;
     }
 
-    public void sendMessage(long chatId, Integer messageThreadId, String text, InlineKeyboardMarkup keyboard, Consumer<Message> onMessageSent) {
-        tasksQueue.add(() -> {
-            final var message = TelegramBot.getInstance().sendMessage(chatId, messageThreadId, cfg -> {
-                cfg.replyMarkup(keyboard);
-                cfg.text(text);
-            });
-
-            onMessageSent.accept(message);
-        });
+    public void sendTextMessage(long chatId, Integer messageThreadId, String text) {
+        tasksQueue.add(() -> TelegramBot.getInstance().sendMessage(chatId, messageThreadId, cfg -> cfg.text(text)));
     }
 
     @Deprecated

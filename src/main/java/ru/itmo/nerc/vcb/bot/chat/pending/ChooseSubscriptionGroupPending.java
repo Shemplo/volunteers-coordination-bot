@@ -39,7 +39,7 @@ public class ChooseSubscriptionGroupPending extends AbstractChatPendingWithMenu 
     public ChatPendingResult onUpdateReceived(Update update) throws CommandProcessingException, TelegramApiException {
         if (update.hasCallbackQuery()) {
             final var callback = update.getCallbackQuery();
-            if (callback.getData().startsWith(CALLBACK_PREFIX)) {
+            if (callback.getData() != null && callback.getData().startsWith(CALLBACK_PREFIX + " ") && callback.getMessage() != null && message.getChatId().equals(callback.getMessage().getChatId()) && message.getMessageId().equals(callback.getMessage().getMessageId())) {
                 final var groupName = callback.getData().substring(CALLBACK_PREFIX.length() + 1);
                 if (chat instanceof CommonChatContext ccc) {
                     ccc.subscribeToGroup(user, message, groupName);

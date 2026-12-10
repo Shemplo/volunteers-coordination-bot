@@ -4,6 +4,7 @@ import lombok.experimental.UtilityClass;
 import ru.itmo.nerc.vcb.bot.InlineQueryProcessor.ParsedQuery;
 import ru.itmo.nerc.vcb.bot.chat.ex.CommandProcessingException;
 import ru.itmo.nerc.vcb.bot.chat.task.TaskContext;
+import ru.itmo.nerc.vcb.bot.chat.task.service.TaskContextService;
 import ru.itmo.nerc.vcb.bot.user.UserContext;
 
 @UtilityClass
@@ -55,6 +56,10 @@ public class TaskCommandValidator {
     public void checkUserGroup(UserContext user, long taskId) throws CommandProcessingException {
         if (user.getGroup() == null) {
             throw new CommandProcessingException("<b>Ошибка в запросе:</b>\nВы не можете обновить статус задачи, потому что не состоите ни в одной группе\n#tid" + taskId);
+        }
+        final var task = TaskContextService.getInstance().findContext(taskId);
+        if (task != null && task.getChatId() == 0 && !task.getGroups().contains(user.getGroup())) {
+            throw new CommandProcessingException("Это задание не адресовано вашему залу.");
         }
     }
 
