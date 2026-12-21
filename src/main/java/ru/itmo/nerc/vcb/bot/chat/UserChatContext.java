@@ -142,6 +142,7 @@ public class UserChatContext extends CommonChatContext {
             sj.add("    * <code>[task]</code>: содержание задачи (вопрос)");
             sj.add("    * <code>[type]</code>: <code>" + TaskContext.TYPE_TASK + "</code>, <code>" + TaskContext.TYPE_QUESTION + "</code> или <code>" + TaskContext.TYPE_CHECK + "</code>");
             sj.add("    * <code>[...groups]</code>: список групп, которые включить/исключить");
+            sj.add("    * <code>[priority]</code>: приоритет, 1 (высокий), 2 (средний) или 3 (низкий)");
             sj.add("");
             sj.add("/edittask <code>[...parameters]</code> — <i>[PG]</i> Изменить задачу по описанию:");
             sj.add("    * <code>[id]</code>: Идентификатор существующей задачи");

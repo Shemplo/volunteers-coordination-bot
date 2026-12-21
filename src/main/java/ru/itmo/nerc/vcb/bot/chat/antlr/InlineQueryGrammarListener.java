@@ -234,6 +234,34 @@ public interface InlineQueryGrammarListener extends ParseTreeListener {
     void exitValueOperator(InlineQueryGrammarParser.ValueOperatorContext ctx);
 
     /**
+     * Enter a parse tree produced by {@link InlineQueryGrammarParser#priorityParameter}.
+     *
+     * @param ctx the parse tree
+     */
+    void enterPriorityParameter(InlineQueryGrammarParser.PriorityParameterContext ctx);
+
+    /**
+     * Exit a parse tree produced by {@link InlineQueryGrammarParser#priorityParameter}.
+     *
+     * @param ctx the parse tree
+     */
+    void exitPriorityParameter(InlineQueryGrammarParser.PriorityParameterContext ctx);
+
+    /**
+     * Enter a parse tree produced by {@link InlineQueryGrammarParser#priorityOperator}.
+     *
+     * @param ctx the parse tree
+     */
+    void enterPriorityOperator(InlineQueryGrammarParser.PriorityOperatorContext ctx);
+
+    /**
+     * Exit a parse tree produced by {@link InlineQueryGrammarParser#priorityOperator}.
+     *
+     * @param ctx the parse tree
+     */
+    void exitPriorityOperator(InlineQueryGrammarParser.PriorityOperatorContext ctx);
+
+    /**
      * Enter a parse tree produced by {@link InlineQueryGrammarParser#ignoreParameter}.
      *
      * @param ctx the parse tree

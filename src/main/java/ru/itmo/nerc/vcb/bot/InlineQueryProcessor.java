@@ -31,10 +31,12 @@ import lombok.extern.slf4j.Slf4j;
 import ru.itmo.nerc.vcb.bot.chat.ChatMetaInformation;
 import ru.itmo.nerc.vcb.bot.chat.antlr.GrammarUtils;
 import ru.itmo.nerc.vcb.bot.chat.antlr.InlineQueryGrammarParser;
+import ru.itmo.nerc.vcb.bot.chat.ex.CommandProcessingException;
 import ru.itmo.nerc.vcb.bot.chat.service.ChatMetaInformationService;
 import ru.itmo.nerc.vcb.bot.chat.task.TaskContext;
 import ru.itmo.nerc.vcb.bot.chat.task.service.TaskContextService;
 import ru.itmo.nerc.vcb.bot.chat.task.service.TaskStatusChangeService;
+import ru.itmo.nerc.vcb.bot.chat.task.utils.TaskCommandValidator;
 import ru.itmo.nerc.vcb.bot.chat.task.utils.TaskUtils;
 import ru.itmo.nerc.vcb.bot.user.UserContextService;
 import ru.itmo.nerc.vcb.bot.user.UserRole;
@@ -115,6 +117,12 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
         final var event = ConfigurationHolder.getConfigurationFromSingleton().getEvent();
         parsedQuery.setEvent(event);
 
+        try {
+            TaskCommandValidator.checkPriority(parsedQuery);
+        } catch (CommandProcessingException e) {
+            parsedQuery.setError(e.getMessage().replace("<b>Ошибка в запросе:</b>\n", ""));
+        }
+
         final var options = new ArrayList<InlineQueryResult>();
         if (parsedQuery.getError() != null) {
             options.add(prepareErrorResult("Ошибка в запросе", parsedQuery.getError()));
@@ -192,6 +200,8 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
 
         private String type;
 
+        private String priority;
+
         private List<String> groups;
 
         private String answer;
@@ -204,6 +214,10 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
 
         @JsonIgnore
         private BotEventConfiguration event;
+
+        public Integer parsePriority() {
+            return priority == null ? null : Integer.valueOf(priority);
+        }
 
         public Pair<List<String>, List<String>> getGroupsSplit() {
             return TaskUtils.decideGroups(event, groups == null ? List.of() : groups);
@@ -240,15 +254,18 @@ public class InlineQueryProcessor implements TelegramChildBot, SupervisedRunnabl
 
     private List<InlineQueryResult> prepareTasksResult(ParsedQuery parsedQuery, Pair<List<String>, List<String>> decidedGroups) {
         final var task = parsedQuery.getTask();
-        final var suggestionMessage = prepareTaskPreviewMessage(task, decidedGroups.a, decidedGroups.b);
+        final var priority = parsedQuery.getPriority();
+        final var preview = prepareTaskPreviewMessage(task, decidedGroups.a, decidedGroups.b);
+        final var suggestionMessage = priority == null ? preview : "Приоритет " + priority + " — " + preview;
+        final var taskWithPriority = priority == null ? task : task + "; priority " + priority;
 
         final var options = new ArrayList<InlineQueryResult>();
         for (final var suggestion : TASK_QUERY_SUGGESTIONS) {
             if (parsedQuery.getId() == null) {
-                options.add(prepareTaskResult(suggestion, suggestionMessage, task, decidedGroups.a));
+                options.add(prepareTaskResult(suggestion, suggestionMessage, taskWithPriority, decidedGroups.a));
             } else {
                 final var taskId = parsedQuery.getId();
-                options.add(prepareTaskEditResult(suggestion, suggestionMessage, taskId, task, decidedGroups.a));
+                options.add(prepareTaskEditResult(suggestion, suggestionMessage, taskId, taskWithPriority, decidedGroups.a));
             }
         }
 

@@ -49,7 +49,9 @@ public class TaskKeyboardFormer {
 
             if (!task.isCancelled()) {
                 if (!task.isFinalized()) {
-                    editorRow.add(InlineKeyboardButton.builder().text("📝 Изменить").switchInlineQueryCurrentChat("id %d; task %s; groups %s".formatted(task.getId(), task.getTask(), String.join(", ", task.getGroups()))).build());
+                    final var priority = task.getPriority();
+                    final var query = "id %d; task %s%s; groups %s".formatted(task.getId(), task.getTask(), priority == null ? "" : "; priority " + priority, String.join(", ", task.getGroups()));
+                    editorRow.add(InlineKeyboardButton.builder().text("📝 Изменить").switchInlineQueryCurrentChat(query).build());
                     editorRow.add(InlineKeyboardButton.builder().text(task.isEnabled() ? "⏯️ Приостановить" : "▶️ Запустить").callbackData("/activationtask id " + task.getId()).build());
                 }
                 editorRow.add(InlineKeyboardButton.builder().text(task.isFinalized() ? "️↪\uFE0F Перезапустить" : "\uD83D\uDC4C Завершить").callbackData("/finallizationtask id " + task.getId()).build());

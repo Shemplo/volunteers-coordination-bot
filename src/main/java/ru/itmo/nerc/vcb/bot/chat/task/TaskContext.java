@@ -61,6 +61,7 @@ public class TaskContext {
     private volatile TaskState state;
     private volatile String task;
     private volatile String type;
+    private volatile Integer priority;
     private volatile List<String> groups = List.of();
 
     private volatile Long stateEditorId;
@@ -74,6 +75,7 @@ public class TaskContext {
 
         task = parsedQuery.getTask();
         type = parsedQuery.getType();
+        priority = parsedQuery.parsePriority();
         state = TaskState.CREATED;
 
         if (parsedQuery.getGroups() == null) {
@@ -104,6 +106,7 @@ public class TaskContext {
 
         task = queryResult.getString("task");
         type = queryResult.getString("type");
+        priority = (Integer) queryResult.getObject("priority");
 
         final var stateName = queryResult.getString("state");
         state = TaskState.parseOrDefault(stateName, TaskState.ENABLED);
@@ -154,12 +157,13 @@ public class TaskContext {
         synchronized (this) {
             DatabaseService.getInstance().doWrapped(connection -> {
                 try (final var insertStatement = connection.prepareStatement(
-                        "UPDATE task SET state = ?, task = ?, type = ?, groups = ?, state_editor_id = ?, state_change_date = ? WHERE id = ?"
+                        "UPDATE task SET state = ?, task = ?, type = ?, priority = ?, groups = ?, state_editor_id = ?, state_change_date = ? WHERE id = ?"
                 )) {
                     int i = 1;
                     insertStatement.setString(i++, state.name());
                     insertStatement.setString(i++, task);
                     insertStatement.setString(i++, type);
+                    insertStatement.setObject(i++, priority, Types.INTEGER);
                     insertStatement.setString(i++, String.join(",", groups));
                     if (stateEditorId == null) {
                         insertStatement.setNull(i++, Types.BIGINT);
@@ -234,6 +238,17 @@ public class TaskContext {
     public TaskContext setTask(String task) {
         if (!Objects.equals(this.task, task) && task != null) {
             this.task = task;
+
+            persist();
+            updateMessage();
+        }
+
+        return this;
+    }
+
+    public TaskContext setPriority(Integer priority) {
+        if (!Objects.equals(this.priority, priority)) {
+            this.priority = priority;
 
             persist();
             updateMessage();
@@ -348,7 +363,7 @@ public class TaskContext {
         final var event = ConfigurationHolder.getConfigurationFromSingleton().getEvent();
         final var author = userContextService.findContextForExistingUser(authorId);
 
-        final var sj = prepareShortTaskMessage(author, task, type);
+        final var sj = prepareShortTaskMessage(author, task, type, priority);
         sj.add("#tasks #tid" + id);
 
         TaskStatusChange status = null;
@@ -375,7 +390,7 @@ public class TaskContext {
             final var event = ConfigurationHolder.getConfigurationFromSingleton().getEvent();
             final var author = userContextService.findContextForExistingUser(authorId);
 
-            final var sj = prepareShortTaskMessage(author, task, type);
+            final var sj = prepareShortTaskMessage(author, task, type, priority);
             sj.add("#tasks #tid" + id);
 
             final var groupsWithStatus = new ArrayList<TaskStatusChange>();
@@ -461,7 +476,7 @@ public class TaskContext {
         }
     }
 
-    public static StringJoiner prepareShortTaskMessage(UserContext user, String task, String type) {
+    public static StringJoiner prepareShortTaskMessage(UserContext user, String task, String type, Integer priority) {
         final var sj = new StringJoiner("\n");
 
         final var isCheck = TYPE_CHECK.equals(type);
@@ -481,8 +496,15 @@ public class TaskContext {
             throw new IllegalStateException("Unknown state");
         }
 
+        if (priority != null) {
+            switch (priority) {
+                case 1 -> sj.add("🔴 <b>Высокий приоритет</b>");
+                case 2 -> sj.add("🟡 <b>Средний приоритет</b>");
+                case 3 -> sj.add("🟢 <b>Низкий приоритет</b>");
+            }
+        }
+
         sj.add("");
-        //sj.add ("⏰ " + task);
         sj.add(task);
 
         return sj;

@@ -106,6 +106,10 @@ public class DatabaseService {
                         )
                     """).execute();
             addMessageThreads(connection);
+            // Task priority
+            if (!connection.prepareStatement("SELECT 1 FROM pragma_table_info('task') WHERE name = 'priority'").executeQuery().next()) {
+                connection.prepareStatement("ALTER TABLE task ADD COLUMN priority INTEGER NULL").execute();
+            }
         });
     }
 
