@@ -35,6 +35,9 @@ anyParameter returns [String json = "";] @init {}
     | valueParameter {
         $json = $valueParameter.json;
     }
+    | priorityParameter {
+        $json = $priorityParameter.json;
+    }
     ;
     
 taskParameter returns [String json] @init {}
@@ -129,6 +132,17 @@ valueOperator
     | 'Значение'
     ;
     
+priorityParameter returns [String json] @init {}
+    : priorityOperator sentenceWithComma? {
+        $json = "\"priority\":\"" + ($sentenceWithComma.text != null ? $sentenceWithComma.text.trim () : "") + "\"";
+    }
+    ;
+
+priorityOperator
+    : 'priority'
+    | 'приоритет'
+    ;
+
 ignoreParameter
     : (ANY | WS)*
     ;
@@ -143,7 +157,7 @@ sentenceWithComma
     ;
 
 sentence
-    : (WS+ | ANY+ | taskOperator | groupsOperator | typeOperator | idOperator | answerOperator | keyOperator | valueOperator)+
+    : (WS+ | ANY+ | taskOperator | groupsOperator | typeOperator | idOperator | answerOperator | keyOperator | valueOperator | priorityOperator)+
     ;
 
 WS: ' ' | '\n' | '\t';

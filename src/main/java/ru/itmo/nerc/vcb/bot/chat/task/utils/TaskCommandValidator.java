@@ -33,6 +33,13 @@ public class TaskCommandValidator {
         }
     }
 
+    public void checkPriority(ParsedQuery parsedQuery) throws CommandProcessingException {
+        final var priority = parsedQuery.getPriority();
+        if (priority != null && !priority.matches("[123]")) {
+            throw new CommandProcessingException("<b>Ошибка в запросе:</b>\nУкажите приоритет 1, 2 или 3");
+        }
+    }
+
     public void checkTask(ParsedQuery parsedQuery) throws CommandProcessingException {
         if (parsedQuery.getTask() == null) {
             throw new CommandProcessingException("<b>Ошибка в запросе:</b>\nОтсутствует необходимое поле <code>[task]</code>");

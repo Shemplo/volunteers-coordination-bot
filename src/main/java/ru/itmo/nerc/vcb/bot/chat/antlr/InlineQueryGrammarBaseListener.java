@@ -308,6 +308,42 @@ public class InlineQueryGrammarBaseListener implements InlineQueryGrammarListene
      * <p>The default implementation does nothing.</p>
      */
     @Override
+    public void enterPriorityParameter(InlineQueryGrammarParser.PriorityParameterContext ctx) {
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The default implementation does nothing.</p>
+     */
+    @Override
+    public void exitPriorityParameter(InlineQueryGrammarParser.PriorityParameterContext ctx) {
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The default implementation does nothing.</p>
+     */
+    @Override
+    public void enterPriorityOperator(InlineQueryGrammarParser.PriorityOperatorContext ctx) {
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The default implementation does nothing.</p>
+     */
+    @Override
+    public void exitPriorityOperator(InlineQueryGrammarParser.PriorityOperatorContext ctx) {
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The default implementation does nothing.</p>
+     */
+    @Override
     public void enterIgnoreParameter(InlineQueryGrammarParser.IgnoreParameterContext ctx) {
     }
 

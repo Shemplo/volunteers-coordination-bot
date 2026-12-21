@@ -275,16 +275,18 @@ public class CommonChatContext implements ChatContext {
         TaskCommandValidator.checkError(parsedQuery);
         TaskCommandValidator.checkTask(parsedQuery);
         TaskCommandValidator.checkType(parsedQuery);
+        TaskCommandValidator.checkPriority(parsedQuery);
 
         final var task = parsedQuery.getTask();
         final var type = parsedQuery.getType();
+        final var priority = parsedQuery.parsePriority();
 
         final var event = ConfigurationHolder.getConfigurationFromSingleton().getEvent();
         parsedQuery.setEvent(event);
 
         try {
             final var taskMessage = TelegramBot.getInstance().sendMessage(chatId, messageThreadId, cfg -> {
-                cfg.text(TaskContext.prepareShortTaskMessage(user, task, type).toString());
+                cfg.text(TaskContext.prepareShortTaskMessage(user, task, type, priority).toString());
             });
 
             final var taskContext = taskContextService.createContext(user, taskMessage, parsedQuery);
@@ -365,6 +367,7 @@ public class CommonChatContext implements ChatContext {
         TaskCommandValidator.checkId(parsedQuery);
         TaskCommandValidator.checkTask(parsedQuery);
         TaskCommandValidator.checkType(parsedQuery);
+        TaskCommandValidator.checkPriority(parsedQuery);
 
         final var task = parsedQuery.getTask();
         final var type = parsedQuery.getType();
@@ -379,7 +382,7 @@ public class CommonChatContext implements ChatContext {
         parsedQuery.setEvent(event);
 
         final var includeGroups = parsedQuery.getIncludeGroups();
-        taskContext.setTask(task).setType(type).setGroups(includeGroups);
+        taskContext.setTask(task).setPriority(parsedQuery.parsePriority()).setType(type).setGroups(includeGroups);
 
         for (final var group : taskContext.getGroups()) {
             taskContext.broadcastTaskUpdateForGroup(group, true);
